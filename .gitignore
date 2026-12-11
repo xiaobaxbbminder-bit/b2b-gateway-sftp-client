@@ -1,0 +1,10 @@
+node_modules/
+out/
+dist/
+build/jre/
+sidecar/target/
+.idea/
+*.log
+.DS_Store
+
+*.tsbuildinfo

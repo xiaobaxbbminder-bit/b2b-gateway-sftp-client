@@ -1,0 +1,32 @@
+{
+  "name": "b2b-gateway-sftp-client",
+  "version": "0.1.0",
+  "description": "B2B Gateway SFTP Client with automatic endpoint failover",
+  "author": "B2B Gateway",
+  "desktopName": "b2b-gateway-sftp-client.desktop",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev --noSandbox",
+    "start": "electron-vite preview --noSandbox",
+    "build": "npm run typecheck && electron-vite build",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
+    "build:sidecar": "mvn -q -f sidecar/pom.xml clean package",
+    "build:jre": "node scripts/build-jre.mjs",
+    "dev:full": "npm run build:sidecar && npm run dev",
+    "start:full": "npm run build:sidecar && npm run build && npm run start",
+    "package": "npm run build:sidecar && npm run build && npm run build:jre && electron-builder --dir",
+    "dist": "npm run build:sidecar && npm run build && npm run build:jre && electron-builder"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "pinia": "^4.1.0",
+    "typescript": "^5.9.0",
+    "vue": "^3.5.47",
+    "vue-tsc": "^3.0.0"
+  }
+}

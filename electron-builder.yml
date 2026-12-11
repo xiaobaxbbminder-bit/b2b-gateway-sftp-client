@@ -1,0 +1,29 @@
+appId: com.b2bgateway.sftpclient
+productName: B2B Gateway SFTP Client
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+extraResources:
+  - from: build/jre
+    to: jre
+  - from: sidecar/target/sftp-sidecar.jar
+    to: sidecar/sftp-sidecar.jar
+  - from: sidecar/target/lib
+    to: sidecar/lib
+asar: true
+win:
+  target:
+    - nsis
+mac:
+  target:
+    - dmg
+  category: public.app-category.utilities
+linux:
+  target:
+    - AppImage
+  category: Network
+  syncDesktopName: true
+npmRebuild: false
