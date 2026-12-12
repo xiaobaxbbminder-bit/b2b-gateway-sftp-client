@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
   type OpenDialogOptions,
 } from 'electron';
 import { basename, join } from 'node:path';
@@ -42,6 +43,7 @@ function createWindow(): void {
     minWidth: 1080,
     minHeight: 700,
     show: false,
+    autoHideMenuBar: true,
     backgroundColor: '#11131a',
     title: 'B2B Gateway SFTP Client',
     webPreferences: {
@@ -214,6 +216,12 @@ sidecar.on('log', (entry: SidecarLogEntry) => {
 
 app.whenReady().then(async () => {
   await configStore.init();
+
+  // macOS 的系统菜单栏不在窗口内，保留它以便 Cmd+Q 等快捷键生效。
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+  }
+
   registerIpc();
   createWindow();
   void sidecar.start();

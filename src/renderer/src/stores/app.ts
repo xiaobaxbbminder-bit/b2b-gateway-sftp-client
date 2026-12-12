@@ -69,6 +69,32 @@ function parentOf(path: string): string {
   return index <= 0 ? '/' : normalized.slice(0, index);
 }
 
+/**
+ * Pinia 会把配置包装成响应式 Proxy，Electron IPC 的结构化克隆无法克隆 Proxy。
+ * 所有要发送给主进程的配置都必须先转换为普通对象。
+ */
+function plainGroup(group: EndpointGroupConfig): EndpointGroupConfig {
+  return {
+    id: group.id,
+    name: group.name,
+    strategy: 'priority',
+    healthCheck: { ...group.healthCheck },
+    failover: { ...group.failover },
+    endpoints: group.endpoints.map((endpoint) => ({
+      id: endpoint.id,
+      label: endpoint.label,
+      host: endpoint.host,
+      port: endpoint.port,
+      username: endpoint.username,
+      authType: endpoint.authType,
+      hostKeyFingerprint: endpoint.hostKeyFingerprint,
+      priority: endpoint.priority,
+      enabled: endpoint.enabled,
+      hasCredential: endpoint.hasCredential,
+    })),
+  };
+}
+
 function formatDetail(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
@@ -88,6 +114,7 @@ export const useAppStore = defineStore('app', {
     groups: [] as EndpointGroupConfig[],
     selectedGroupId: null as string | null,
     connectionStates: {} as Record<string, ConnectionStatus>,
+    manuallyDisconnected: {} as Record<string, boolean>,
     paths: {} as Record<string, string>,
     listings: {} as Record<string, RemoteEntry[]>,
     transfers: [] as TransferItem[],
@@ -167,6 +194,11 @@ export const useAppStore = defineStore('app', {
           this.selectedGroupId = this.groups[0].id;
           this.paths[this.groups[0].id] = '/';
           await this.refreshAllStatuses();
+
+          const selected = this.selectedGroupId;
+          if (selected && this.connectionStates[selected]?.connected) {
+            await this.refreshFiles(this.paths[selected] ?? '/', selected);
+          }
         }
 
         this.pushEvent('app.ready', 'Electron 主进程与 Java sidecar 已连接');
@@ -205,13 +237,13 @@ export const useAppStore = defineStore('app', {
       this.error = '';
       try {
         const index = this.groups.findIndex((item) => item.id === group.id);
-        const nextGroups = [...this.groups];
-        if (index >= 0) nextGroups[index] = group;
-        else nextGroups.push(group);
+        const nextGroups = this.groups.map(plainGroup);
+        if (index >= 0) nextGroups[index] = plainGroup(group);
+        else nextGroups.push(plainGroup(group));
 
         this.groups = await window.api.saveConfig({
           groups: nextGroups,
-          credentials,
+          credentials: credentials.map((credential) => ({ ...credential })),
         });
         this.selectedGroupId = group.id;
         this.paths[group.id] ??= '/';
@@ -244,7 +276,9 @@ export const useAppStore = defineStore('app', {
       this.busy = true;
       this.error = '';
       try {
-        const nextGroups = this.groups.filter((group) => group.id !== groupId);
+        const nextGroups = this.groups
+          .filter((group) => group.id !== groupId)
+          .map(plainGroup);
         this.groups = await window.api.saveConfig({
           groups: nextGroups,
           credentials: [],
@@ -271,6 +305,7 @@ export const useAppStore = defineStore('app', {
       this.error = '';
       try {
         const info = await window.api.openConnection(targetGroupId);
+        this.manuallyDisconnected[targetGroupId] = false;
         this.pushEvent(
           'connection.open',
           `${info.label} · ${info.host}:${info.port}${
@@ -299,6 +334,7 @@ export const useAppStore = defineStore('app', {
           targetGroupId,
           endpointId
         );
+        this.manuallyDisconnected[targetGroupId] = false;
         this.pushEvent(
           'connection.switch',
           `手动切换到 ${info.label} · ${info.host}:${info.port}`
@@ -321,7 +357,17 @@ export const useAppStore = defineStore('app', {
       this.busy = true;
       try {
         const status = await window.api.closeConnection(targetGroupId);
-        this.connectionStates[targetGroupId] = status;
+        this.manuallyDisconnected[targetGroupId] = true;
+        this.connectionStates[targetGroupId] = {
+          ...status,
+          connected: false,
+          activeEndpointId: null,
+          endpoints: status.endpoints.map((endpoint) => ({
+            ...endpoint,
+            state: 'DISCONNECTED',
+            lastError: null,
+          })),
+        };
         this.pushEvent('connection.closed', targetGroupId);
       } catch (error) {
         this.error = errorMessage(error);
@@ -550,12 +596,15 @@ export const useAppStore = defineStore('app', {
             status.connected = true;
             status.activeEndpointId = String(payload.endpointId ?? '');
             status.connectedAt = (payload.connectedAt as string | null) ?? null;
+            this.manuallyDisconnected[groupId] = false;
           } else if (state === 'error' || state === 'lost') {
             status.connected = false;
             status.activeEndpointId = null;
+            this.manuallyDisconnected[groupId] = false;
             this.pushEvent(method, payload, 'error');
           } else if (state === 'failing_over') {
             status.connected = false;
+            this.manuallyDisconnected[groupId] = false;
             this.pushEvent(
               'failover.triggered',
               `端点 ${String(payload.endpointId ?? '')} 不可用，正在切换`

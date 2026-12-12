@@ -32,22 +32,23 @@ const endpointRows = computed(() => {
   const group = store.selectedGroup;
   if (!group) return [];
   const status = store.selectedConnection;
+  const manuallyDisconnected = Boolean(
+    store.manuallyDisconnected[group.id]
+  );
+
   return group.endpoints.map((endpoint) => {
     const runtime = status?.endpoints.find(
       (item) => item.endpointId === endpoint.id
     );
     return {
       ...endpoint,
-      state: runtime?.state ?? 'UNKNOWN',
-      latencyMs: runtime?.latencyMs ?? 0,
-      lastError: runtime?.lastError ?? null,
+      state: manuallyDisconnected
+        ? 'DISCONNECTED'
+        : runtime?.state ?? 'UNKNOWN',
+      latencyMs: manuallyDisconnected ? 0 : runtime?.latencyMs ?? 0,
+      lastError: manuallyDisconnected ? null : runtime?.lastError ?? null,
     };
   });
-});
-
-const activeEndpoint = computed(() => {
-  const activeId = store.selectedConnection?.activeEndpointId;
-  return endpointRows.value.find((endpoint) => endpoint.id === activeId) ?? null;
 });
 
 const breadcrumbs = computed(() => {
@@ -67,8 +68,6 @@ const breadcrumbs = computed(() => {
 const selectedGroupConnections = computed(
   () => store.selectedConnection?.connected ?? false
 );
-
-const selectedGroupId = computed(() => store.selectedGroup?.id ?? '');
 
 const savedGroupIds = computed(() => store.groups.map((group) => group.id));
 const savedEndpointIds = computed(() =>
@@ -94,11 +93,9 @@ async function saveGroup(payload: {
   }
 }
 
-async function deleteGroup() {
-  const group = store.selectedGroup;
-  if (!group) return;
+async function deleteGroup(group: EndpointGroupConfig) {
   const confirmed = window.confirm(
-    `确定删除端点组「${group.name}」吗？相关凭据会保留在本地，但不会再使用。`
+    `确定删除端点组「${group.name}」吗？相关凭据也会被清理。`
   );
   if (!confirmed) return;
   try {
@@ -197,30 +194,56 @@ function clearFinishedTransfers() {
           </button>
         </div>
 
-        <button
+        <div
           v-for="group in store.groups"
           :key="group.id"
-          class="group-item"
+          class="group-row"
           :class="{ active: group.id === store.selectedGroupId }"
-          type="button"
-          @click="store.selectGroup(group.id)"
         >
-          <span
-            class="status-dot"
-            :class="`status-${groupState(group.id)}`"
-          />
-          <span class="group-item-main">
-            <strong>{{ group.name }}</strong>
-            <small>
-              {{ group.endpoints.length }} 个端点 ·
-              {{
-                store.connectionStates[group.id]?.connected
-                  ? '已连接'
-                  : '未连接'
-              }}
-            </small>
-          </span>
-        </button>
+          <button
+            class="group-item"
+            :class="{ active: group.id === store.selectedGroupId }"
+            type="button"
+            @click="store.selectGroup(group.id)"
+          >
+            <span
+              class="status-dot"
+              :class="`status-${groupState(group.id)}`"
+            />
+            <span class="group-item-main">
+              <strong>{{ group.name }}</strong>
+              <small>
+                {{ group.endpoints.length }} 个端点 ·
+                {{
+                  store.connectionStates[group.id]?.connected
+                    ? '已连接'
+                    : '未连接'
+                }}
+              </small>
+            </span>
+          </button>
+
+          <div class="group-actions">
+            <button
+              class="group-action"
+              type="button"
+              title="刷新状态"
+              :disabled="store.busy"
+              @click.stop="store.refreshStatus(group.id)"
+            >
+              ↻
+            </button>
+            <button
+              class="group-action danger"
+              type="button"
+              title="删除端点组"
+              :disabled="store.busy"
+              @click.stop="deleteGroup(group)"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
 
         <button
           v-if="store.groups.length === 0"
@@ -266,6 +289,15 @@ function clearFinishedTransfers() {
             <span class="status-dot" />
             {{ sidecarStatusLabel }}
           </span>
+          <button
+            v-if="store.selectedGroup && store.selectedConnection?.preferredEndpointId"
+            class="button ghost"
+            type="button"
+            :disabled="store.busy"
+            @click="store.connect()"
+          >
+            恢复自动切换
+          </button>
           <button
             v-if="store.selectedGroup"
             class="button ghost"
@@ -333,60 +365,6 @@ function clearFinishedTransfers() {
         </section>
 
         <template v-else>
-          <section class="group-hero">
-            <div class="group-hero-copy">
-              <div class="group-title-row">
-                <h2>{{ store.selectedGroup.name }}</h2>
-                <span
-                  class="connection-badge"
-                  :class="selectedGroupConnections ? 'connected' : 'offline'"
-                >
-                  {{ selectedGroupConnections ? '已连接' : '未连接' }}
-                </span>
-              </div>
-              <p v-if="activeEndpoint">
-                当前端点：
-                <strong>{{ activeEndpoint.label }}</strong>
-                <span class="mono">
-                  {{ activeEndpoint.username }}@{{ activeEndpoint.host }}:{{
-                    activeEndpoint.port
-                  }}
-                </span>
-                <span class="latency">{{ activeEndpoint.latencyMs }} ms</span>
-              </p>
-              <p v-else>
-                尚未建立连接。连接后这里会显示当前活动端点；故障时会自动按优先级切换到下一个健康端点。
-              </p>
-            </div>
-            <div class="group-hero-actions">
-              <button
-                v-if="store.selectedConnection?.preferredEndpointId"
-                class="button ghost small"
-                type="button"
-                :disabled="store.busy"
-                @click="store.connect()"
-              >
-                恢复自动切换
-              </button>
-              <button
-                class="button ghost small"
-                type="button"
-                :disabled="store.busy"
-                @click="store.refreshStatus(selectedGroupId)"
-              >
-                刷新状态
-              </button>
-              <button
-                class="button ghost small danger-text"
-                type="button"
-                :disabled="store.busy"
-                @click="deleteGroup"
-              >
-                删除组
-              </button>
-            </div>
-          </section>
-
           <section class="endpoint-chips">
             <article
               v-for="endpoint in endpointRows"
