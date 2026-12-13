@@ -58,6 +58,7 @@ public final class Main {
         server.register("health.check", sftpService::healthCheck);
         server.register("sftp.list", sftpService::list);
         server.register("sftp.stat", sftpService::stat);
+        server.register("sftp.exists", sftpService::exists);
         server.register("sftp.mkdir", sftpService::mkdir);
         server.register("sftp.remove", sftpService::remove);
         server.register("sftp.rename", sftpService::rename);

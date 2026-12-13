@@ -4,10 +4,13 @@ import type {
   ConnectionInfo,
   ConnectionStatus,
   EndpointGroupConfig,
+  ExistsResponse,
   HealthCheckResponse,
   HostKeyProbeResult,
   IpcApi,
   ListResponse,
+  LocalListResponse,
+  OverwriteChoice,
   PingResult,
   SaveConfigPayload,
   SecretStorageStatus,
@@ -99,6 +102,19 @@ const api: IpcApi = {
     ipcRenderer.invoke('dialog:download-path', suggestedName) as Promise<string | null>,
   chooseUploadFile: () =>
     ipcRenderer.invoke('dialog:upload-file') as Promise<string | null>,
+
+  getLocalHome: () =>
+    ipcRenderer.invoke('local:home') as Promise<string>,
+  listLocalDirectory: (path: string) =>
+    ipcRenderer.invoke('local:list', path) as Promise<LocalListResponse>,
+  chooseLocalDirectory: (currentPath?: string) =>
+    ipcRenderer.invoke('local:choose-directory', currentPath) as Promise<string | null>,
+  localExists: (path: string) =>
+    ipcRenderer.invoke('local:exists', path) as Promise<boolean>,
+  remoteExists: (groupId: string, path: string) =>
+    ipcRenderer.invoke('remote:exists', groupId, path) as Promise<ExistsResponse>,
+  confirmOverwrite: (fileName: string) =>
+    ipcRenderer.invoke('dialog:overwrite', fileName) as Promise<OverwriteChoice>,
 };
 
 contextBridge.exposeInMainWorld('api', api);

@@ -4,6 +4,7 @@ import type {
   ConnectionStatus,
   CredentialInput,
   EndpointGroupConfig,
+  LocalEntry,
   RemoteEntry,
   SecretStorageStatus,
   SidecarLogEntry,
@@ -69,6 +70,16 @@ function parentOf(path: string): string {
   return index <= 0 ? '/' : normalized.slice(0, index);
 }
 
+function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() || 'file';
+}
+
+function joinLocal(parent: string, name: string, separator: string): string {
+  if (!parent) return name;
+  if (parent.endsWith(separator)) return `${parent}${name}`;
+  return `${parent}${separator}${name}`;
+}
+
 /**
  * Pinia 会把配置包装成响应式 Proxy，Electron IPC 的结构化克隆无法克隆 Proxy。
  * 所有要发送给主进程的配置都必须先转换为普通对象。
@@ -117,6 +128,18 @@ export const useAppStore = defineStore('app', {
     manuallyDisconnected: {} as Record<string, boolean>,
     paths: {} as Record<string, string>,
     listings: {} as Record<string, RemoteEntry[]>,
+    localPath: '',
+    localParent: '',
+    localSeparator: '/',
+    localEntries: [] as LocalEntry[],
+    localLoading: false,
+    localError: '',
+    localSelection: [] as string[],
+    remoteSelection: [] as string[],
+    dragging: null as {
+      source: 'local' | 'remote';
+      paths: string[];
+    } | null,
     transfers: [] as TransferItem[],
     events: [] as TimelineEvent[],
     logs: [] as SidecarLogEntry[],
@@ -165,6 +188,13 @@ export const useAppStore = defineStore('app', {
         this.sidecar = await window.api.getSidecarState();
         this.secretStatus = await window.api.getSecretStorageStatus();
         this.groups = await window.api.getConfig();
+
+        try {
+          const home = await window.api.getLocalHome();
+          await this.refreshLocal(home);
+        } catch (error) {
+          this.localError = errorMessage(error);
+        }
 
         window.api.onSidecarState((state) => {
           const previous = this.sidecar;
@@ -425,12 +455,52 @@ export const useAppStore = defineStore('app', {
         const response = await window.api.listDirectory(targetGroupId, target);
         this.listings[targetGroupId] = response.entries;
         this.paths[targetGroupId] = response.path;
+        this.remoteSelection = [];
       } catch (error) {
         this.error = errorMessage(error);
         this.pushEvent('sftp.list.error', this.error, 'error');
       } finally {
         this.loadingFiles = false;
       }
+    },
+
+    async refreshLocal(path?: string) {
+      this.localLoading = true;
+      this.localError = '';
+      try {
+        const target = path ?? this.localPath;
+        const response = await window.api.listLocalDirectory(
+          target || (await window.api.getLocalHome())
+        );
+        this.localPath = response.path;
+        this.localParent = response.parent;
+        this.localSeparator = response.separator;
+        this.localEntries = response.entries;
+        this.localSelection = [];
+      } catch (error) {
+        this.localError = errorMessage(error);
+        this.pushEvent('local.list.error', this.localError, 'error');
+      } finally {
+        this.localLoading = false;
+      }
+    },
+
+    async goLocalUp() {
+      await this.refreshLocal(this.localParent || this.localPath);
+    },
+
+    async goLocalHome() {
+      await this.refreshLocal(await window.api.getLocalHome());
+    },
+
+    async chooseLocalDirectory() {
+      const selected = await window.api.chooseLocalDirectory(this.localPath);
+      if (selected) await this.refreshLocal(selected);
+    },
+
+    setSelection(side: 'local' | 'remote', paths: string[]) {
+      if (side === 'local') this.localSelection = paths;
+      else this.remoteSelection = paths;
     },
 
     async openEntry(entry: RemoteEntry) {
@@ -448,53 +518,127 @@ export const useAppStore = defineStore('app', {
     },
 
     async download(entry: RemoteEntry) {
-      const groupId = this.selectedGroupId;
-      if (!groupId) return;
+      await this.downloadPaths([entry.path]);
+    },
 
-      const localPath = await window.api.chooseDownloadPath(entry.name);
-      if (!localPath) return;
+    async downloadPaths(paths: string[], localDir?: string, groupId?: string) {
+      const targetGroupId = groupId ?? this.selectedGroupId ?? undefined;
+      const targetDir = localDir ?? this.localPath;
+      if (!targetGroupId || !targetDir) return;
+      if (this.sidecar.status !== 'ready') {
+        this.error = 'sidecar 尚未就绪';
+        return;
+      }
+      if (!this.connectionStates[targetGroupId]?.connected) {
+        this.error = '请先连接端点组再进行下载';
+        return;
+      }
 
+      for (const remotePath of paths) {
+        const name = baseName(remotePath);
+        const localPath = joinLocal(
+          targetDir,
+          name,
+          this.localSeparator || '/'
+        );
+
+        try {
+          const exists = await window.api.localExists(localPath);
+          if (exists) {
+            const choice = await window.api.confirmOverwrite(name);
+            if (choice === 'cancel') break;
+            if (choice === 'skip') continue;
+          }
+          await this.downloadOne(targetGroupId, remotePath, localPath);
+        } catch (error) {
+          this.error = errorMessage(error);
+          this.pushEvent('transfer.failed', this.error, 'error');
+          break;
+        }
+      }
+
+      await this.refreshLocal(targetDir);
+    },
+
+    async downloadOne(groupId: string, remotePath: string, localPath: string) {
       const transfer: TransferItem = {
         id: crypto.randomUUID(),
         groupId,
         direction: 'download',
-        remotePath: entry.path,
+        remotePath,
         localPath,
         bytes: 0,
-        total: entry.size,
+        total: 0,
         status: 'running',
         startedAt: new Date().toISOString(),
       };
       this.transfers.unshift(transfer);
       this.transfers = this.transfers.slice(0, 50);
-      this.pushEvent('transfer.start', `下载 ${entry.path}`);
+      this.pushEvent('transfer.start', `下载 ${remotePath}`);
 
       try {
         const result = await window.api.downloadFile(
           groupId,
-          entry.path,
+          remotePath,
           localPath,
           transfer.id
         );
         this.applyTransferResult(result);
         this.pushEvent(
           'transfer.completed',
-          `下载完成 · ${entry.name} · ${result.bytes} 字节`
+          `下载完成 · ${baseName(remotePath)} · ${result.bytes} 字节`
         );
+        return true;
       } catch (error) {
         this.failTransfer(transfer.id, errorMessage(error));
+        return false;
       }
     },
 
     async upload() {
-      const groupId = this.selectedGroupId;
-      if (!groupId) return;
-
       const localPath = await window.api.chooseUploadFile();
-      if (!localPath) return;
+      if (localPath) await this.uploadPaths([localPath]);
+    },
 
-      const name = localPath.split(/[\\/]/).pop() || 'upload.bin';
-      const remotePath = joinRemote(this.selectedPath, name);
+    async uploadPaths(paths: string[], remoteDir?: string, groupId?: string) {
+      const targetGroupId = groupId ?? this.selectedGroupId ?? undefined;
+      const targetDir = remoteDir ?? this.selectedPath;
+      if (!targetGroupId) return;
+      if (this.sidecar.status !== 'ready') {
+        this.error = 'sidecar 尚未就绪';
+        return;
+      }
+      if (!this.connectionStates[targetGroupId]?.connected) {
+        this.error = '请先连接端点组再进行上传';
+        return;
+      }
+
+      for (const localPath of paths) {
+        const name = baseName(localPath);
+        const remotePath = joinRemote(targetDir, name);
+
+        try {
+          const exists = await window.api.remoteExists(
+            targetGroupId,
+            remotePath
+          );
+          if (exists.exists) {
+            const choice = await window.api.confirmOverwrite(name);
+            if (choice === 'cancel') break;
+            if (choice === 'skip') continue;
+          }
+          await this.uploadOne(targetGroupId, localPath, remotePath);
+        } catch (error) {
+          this.error = errorMessage(error);
+          this.pushEvent('transfer.failed', this.error, 'error');
+          break;
+        }
+      }
+
+      await this.refreshFiles(targetDir, targetGroupId);
+    },
+
+    async uploadOne(groupId: string, localPath: string, remotePath: string) {
       const transfer: TransferItem = {
         id: crypto.randomUUID(),
         groupId,
@@ -508,7 +652,7 @@ export const useAppStore = defineStore('app', {
       };
       this.transfers.unshift(transfer);
       this.transfers = this.transfers.slice(0, 50);
-      this.pushEvent('transfer.start', `上传 ${name}`);
+      this.pushEvent('transfer.start', `上传 ${baseName(localPath)}`);
 
       try {
         const result = await window.api.uploadFile(
@@ -520,11 +664,12 @@ export const useAppStore = defineStore('app', {
         this.applyTransferResult(result);
         this.pushEvent(
           'transfer.completed',
-          `上传完成 · ${name} · ${result.bytes} 字节`
+          `上传完成 · ${baseName(localPath)} · ${result.bytes} 字节`
         );
-        await this.refreshFiles();
+        return true;
       } catch (error) {
         this.failTransfer(transfer.id, errorMessage(error));
+        return false;
       }
     },
 

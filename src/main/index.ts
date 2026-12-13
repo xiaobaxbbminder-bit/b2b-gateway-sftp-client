@@ -6,14 +6,19 @@ import {
   Menu,
   type OpenDialogOptions,
 } from 'electron';
-import { basename, join } from 'node:path';
+import { access, lstat, readdir } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import type {
   AppInfo,
   ConnectionInfo,
   ConnectionStatus,
+  ExistsResponse,
   HealthCheckResponse,
   HostKeyProbeResult,
   ListResponse,
+  LocalEntry,
+  LocalListResponse,
+  OverwriteChoice,
   SaveConfigPayload,
   SidecarLogEntry,
   SidecarNotification,
@@ -197,6 +202,102 @@ function registerIpc(): void {
       : await dialog.showOpenDialog(options);
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
+
+  ipcMain.handle('local:home', () => app.getPath('home'));
+
+  ipcMain.handle(
+    'local:list',
+    async (_event, requestedPath: string): Promise<LocalListResponse> => {
+      const target = resolve(requestedPath || app.getPath('home'));
+      const dirents = await readdir(target, { withFileTypes: true });
+      const entries: LocalEntry[] = [];
+
+      for (const dirent of dirents) {
+        const entryPath = join(target, dirent.name);
+        try {
+          const stats = await lstat(entryPath);
+          const type = stats.isDirectory()
+            ? 'directory'
+            : stats.isSymbolicLink()
+              ? 'symlink'
+              : 'file';
+          entries.push({
+            name: dirent.name,
+            path: entryPath,
+            type,
+            size: stats.size,
+            modifiedAt: stats.mtime.toISOString(),
+          });
+        } catch {
+          // 无权限或文件刚被删除时跳过该项
+        }
+      }
+
+      entries.sort((first, second) => {
+        const firstDir = first.type === 'directory' ? 0 : 1;
+        const secondDir = second.type === 'directory' ? 0 : 1;
+        return (
+          firstDir - secondDir ||
+          first.name.localeCompare(second.name, 'zh-CN', { sensitivity: 'base' })
+        );
+      });
+
+      return { path: target, parent: dirname(target), separator: sep, entries };
+    }
+  );
+
+  ipcMain.handle(
+    'local:choose-directory',
+    async (_event, currentPath?: string) => {
+      const options: OpenDialogOptions = {
+        title: '选择本地目录',
+        defaultPath: currentPath || app.getPath('home'),
+        properties: ['openDirectory'],
+      };
+      const result = mainWindow
+        ? await dialog.showOpenDialog(mainWindow, options)
+        : await dialog.showOpenDialog(options);
+      return result.canceled ? null : result.filePaths[0] ?? null;
+    }
+  );
+
+  ipcMain.handle('local:exists', async (_event, path: string) => {
+    if (!path) return false;
+    try {
+      await access(path);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle(
+    'remote:exists',
+    (_event, groupId: string, path: string) =>
+      sidecar.call<ExistsResponse>('sftp.exists', { groupId, path }, 30_000)
+  );
+
+  ipcMain.handle(
+    'dialog:overwrite',
+    async (_event, fileName: string): Promise<OverwriteChoice> => {
+      const options = {
+        type: 'warning' as const,
+        title: '目标文件已存在',
+        message: `目标位置已存在文件「${fileName}」`,
+        detail: '请选择覆盖、跳过，或取消本次传输。',
+        buttons: ['覆盖', '跳过', '取消'],
+        defaultId: 1,
+        cancelId: 2,
+        noLink: true,
+      };
+      const result = mainWindow
+        ? await dialog.showMessageBox(mainWindow, options)
+        : await dialog.showMessageBox(options);
+      if (result.response === 0) return 'overwrite';
+      if (result.response === 1) return 'skip';
+      return 'cancel';
+    }
+  );
 }
 
 sidecar.on('state', (state: SidecarState) => {

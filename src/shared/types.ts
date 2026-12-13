@@ -104,6 +104,29 @@ export interface RemoteEntry {
   permissions: string | null;
 }
 
+export interface LocalEntry {
+  name: string;
+  path: string;
+  type: 'file' | 'directory' | 'symlink';
+  size: number;
+  modifiedAt: string | null;
+}
+
+export interface LocalListResponse {
+  path: string;
+  parent: string;
+  separator: string;
+  entries: LocalEntry[];
+}
+
+export interface ExistsResponse {
+  exists: boolean;
+  type: string | null;
+  size: number;
+}
+
+export type OverwriteChoice = 'overwrite' | 'skip' | 'cancel';
+
 export interface ConnectionInfo {
   groupId: string;
   endpointId: string;
@@ -218,4 +241,11 @@ export interface IpcApi {
   cancelTransfer: (transferId: string) => Promise<{ cancelled: boolean }>;
   chooseDownloadPath: (suggestedName: string) => Promise<string | null>;
   chooseUploadFile: () => Promise<string | null>;
+
+  getLocalHome: () => Promise<string>;
+  listLocalDirectory: (path: string) => Promise<LocalListResponse>;
+  chooseLocalDirectory: (currentPath?: string) => Promise<string | null>;
+  localExists: (path: string) => Promise<boolean>;
+  remoteExists: (groupId: string, path: string) => Promise<ExistsResponse>;
+  confirmOverwrite: (fileName: string) => Promise<OverwriteChoice>;
 }

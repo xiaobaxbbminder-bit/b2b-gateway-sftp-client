@@ -14,6 +14,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.sshd.sftp.client.SftpClient;
 import org.apache.sshd.sftp.client.SftpClient.OpenMode;
+import org.apache.sshd.sftp.common.SftpConstants;
+import org.apache.sshd.sftp.common.SftpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -631,6 +633,29 @@ public final class SftpService implements AutoCloseable {
                     "path", target,
                     "entries", entries
             );
+        }, true);
+    }
+
+    public Map<String, Object> exists(JsonNode params) {
+        String groupId = requiredText(params, "groupId");
+        String path = requiredText(params, "path");
+
+        return withSftp(groupId, (sftp, group) -> {
+            try {
+                SftpClient.Attributes attributes = sftp.stat(path);
+                return mapOf(
+                        "exists", true,
+                        "type", attributes.isDirectory()
+                                ? "directory"
+                                : attributes.isSymbolicLink() ? "symlink" : "file",
+                        "size", attributes.getSize()
+                );
+            } catch (SftpException error) {
+                if (error.getStatus() == SftpConstants.SSH_FX_NO_SUCH_FILE) {
+                    return mapOf("exists", false, "type", null, "size", 0);
+                }
+                throw error;
+            }
         }, true);
     }
 
