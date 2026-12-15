@@ -692,6 +692,10 @@ button {
   flex: 1 1 280px;
   min-height: 300px;
   margin-top: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: rgb(21 25 36 / 78%);
+  overflow: hidden;
 }
 
 .pane-wrap {
@@ -701,6 +705,9 @@ button {
 
 .pane-wrap > .pane {
   height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .pane {
@@ -723,8 +730,8 @@ button {
 }
 
 .pane.drop-active {
-  border-color: rgb(94 234 212 / 45%);
-  box-shadow: inset 0 0 0 1px rgb(94 234 212 / 18%);
+  background: rgb(94 234 212 / 3%);
+  box-shadow: inset 0 0 0 1px rgb(94 234 212 / 38%);
 }
 
 .pane-head {
@@ -856,12 +863,19 @@ button {
 }
 
 .panes .el-splitter-bar {
-  width: 8px;
+  width: 9px;
+  background: transparent;
+  transition: background 140ms ease;
+}
+
+.panes .el-splitter-bar:hover {
+  background: rgb(94 234 212 / 5%);
 }
 
 .panes .el-splitter-bar__dragger:before {
   width: 1px;
   background: var(--border);
+  transition: background 140ms ease;
 }
 
 .panes .el-splitter-bar__dragger:hover:not(.is-disabled):before {
